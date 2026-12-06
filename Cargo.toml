@@ -27,7 +27,7 @@ magnetar-provider-api = { version = "1.0.0", path = "../../magnetar-provider-api
 # `wgpu` itself dynamically loads the platform's real graphics driver at
 # runtime, the same "no hardware required to compile" posture
 # `providers/cuda`'s own `cudarc` dependency establishes for CUDA.
-wgpu = "30"
+wgpu = "31"
 # The standard, extremely widely-used (31M+ downloads) sync wrapper for
 # wgpu's own async `request_adapter`/`request_device` calls -- this
 # Provider's `new()` must be a plain synchronous constructor, matching
