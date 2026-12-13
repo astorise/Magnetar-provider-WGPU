@@ -94,6 +94,7 @@ impl WgpuProvider {
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::default(),
             trace: wgpu::Trace::Off,
+            default_queue: Default::default(),
         }))
         .ok()?;
         Some((info, device, queue))
