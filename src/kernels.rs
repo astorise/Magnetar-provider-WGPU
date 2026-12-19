@@ -125,6 +125,160 @@ pub fn add(device: &wgpu::Device, queue: &wgpu::Queue, a: &[f32], b: &[f32]) -> 
     result
 }
 
+/// Experimental row-major F32 matrix multiplication with synchronous readback.
+pub fn matmul(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    a: &[f32],
+    b: &[f32],
+    m: usize,
+    k: usize,
+    n: usize,
+) -> Vec<f32> {
+    assert!(m > 0 && k > 0 && n > 0, "matmul: empty dimension");
+    assert_eq!(m.checked_mul(k), Some(a.len()), "matmul: invalid A shape");
+    assert_eq!(k.checked_mul(n), Some(b.len()), "matmul: invalid B shape");
+    let count = m.checked_mul(n).expect("matmul: output shape overflow");
+    assert!(
+        u32::try_from(count).is_ok()
+            && u32::try_from(k).is_ok()
+            && u32::try_from(n).is_ok()
+            && u32::try_from(a.len()).is_ok()
+            && u32::try_from(b.len()).is_ok(),
+        "matmul: dimensions exceed shader limits"
+    );
+    let limits = device.limits();
+    assert!(
+        count.div_ceil(64) <= limits.max_compute_workgroups_per_dimension as usize,
+        "matmul: dispatch exceeds device limits"
+    );
+    for len in [a.len(), b.len(), count] {
+        let bytes = len.checked_mul(4).expect("matmul: buffer size overflow") as u64;
+        assert!(
+            bytes <= limits.max_buffer_size
+                && bytes <= u64::from(limits.max_storage_buffer_binding_size),
+            "matmul: buffer exceeds device limits"
+        );
+    }
+    let shader_source = format!(
+        r#"
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@group(0) @binding(2) var<storage, read_write> output: array<f32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let i = id.x;
+    if (i >= {count}u) {{ return; }}
+    let row = i / {n}u;
+    let col = i % {n}u;
+    var sum = 0.0;
+    for (var x = 0u; x < {k}u; x = x + 1u) {{
+        sum = sum + a[row * {k}u + x] * b[x * {n}u + col];
+    }}
+    output[i] = sum;
+}}"#
+    );
+
+    use wgpu::util::DeviceExt;
+
+    let element_count = count;
+    let byte_size = count
+        .checked_mul(std::mem::size_of::<f32>())
+        .expect("matmul: output byte size overflow") as wgpu::BufferAddress;
+
+    let buffer_a = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("magnetar-wgpu-matmul-a"),
+        contents: bytemuck_cast_f32_slice(a),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let buffer_b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("magnetar-wgpu-matmul-b"),
+        contents: bytemuck_cast_f32_slice(b),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let buffer_output = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("magnetar-wgpu-matmul-output"),
+        size: byte_size,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let buffer_staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("magnetar-wgpu-matmul-staging"),
+        size: byte_size,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("magnetar-wgpu-matmul-shader"),
+        source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("magnetar-wgpu-matmul-pipeline"),
+        layout: None,
+        module: &shader,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+    let bind_group_layout = pipeline.get_bind_group_layout(0);
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("magnetar-wgpu-matmul-bind-group"),
+        layout: &bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer_a.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: buffer_b.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: buffer_output.as_entire_binding(),
+            },
+        ],
+    });
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("magnetar-wgpu-matmul-encoder"),
+    });
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("magnetar-wgpu-matmul-pass"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        let workgroup_count = element_count.div_ceil(64) as u32;
+        pass.dispatch_workgroups(workgroup_count, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&buffer_output, 0, &buffer_staging, 0, byte_size);
+    queue.submit(Some(encoder.finish()));
+
+    let slice = buffer_staging.slice(..);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = sender.send(result);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("device.poll failed");
+    receiver
+        .recv()
+        .expect("map_async callback never fired")
+        .expect("failed to map staging buffer for read");
+
+    let mapped = slice
+        .get_mapped_range()
+        .expect("staging buffer was just successfully mapped above");
+    let result: Vec<f32> = bytemuck_cast_to_f32_vec(&mapped);
+    drop(mapped);
+    buffer_staging.unmap();
+    result
+}
+
 /// Minimal, local `&[f32] -> &[u8]` reinterpretation -- avoids pulling in
 /// the `bytemuck` crate for one call site; `f32` has no padding/alignment
 /// surprises relevant here (native-endian round-trip on the same

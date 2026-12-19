@@ -38,6 +38,22 @@ use magnetar_provider_api::provider_api::{
 const WGPU_PROVIDER_NAME: &str = "wgpu";
 const WGPU_PROVIDER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Adapter classification for diagnostics, not production qualification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdapterClass {
+    Hardware,
+    Software,
+    Unknown,
+}
+
+fn classify_adapter(device_type: wgpu::DeviceType) -> AdapterClass {
+    match device_type {
+        wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu => AdapterClass::Hardware,
+        wgpu::DeviceType::Cpu => AdapterClass::Software,
+        _ => AdapterClass::Unknown,
+    }
+}
+
 pub fn wgpu_provider_metadata(adapter_info: Option<&wgpu::AdapterInfo>) -> ProviderMetadata {
     let vendor = adapter_info
         .map(|info| format!("{:?}", info.backend))
@@ -111,6 +127,23 @@ impl WgpuProvider {
         self.adapter_info.as_ref()
     }
 
+    /// Classifies the selected adapter; hardware discovery alone does not
+    /// qualify a model execution profile.
+    pub fn adapter_class(&self) -> Option<AdapterClass> {
+        self.adapter_info
+            .as_ref()
+            .map(|info| classify_adapter(info.device_type))
+    }
+
+    /// Experimental row-major F32 matrix multiplication with host readback.
+    pub fn matmul(&self, a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+        let (device, queue) = self
+            .device
+            .as_ref()
+            .expect("WgpuProvider::matmul called with no available device");
+        crate::kernels::matmul(device, queue, a, b, m, k, n)
+    }
+
     /// Executes the real `add` Kernel on the discovered device. Panics if
     /// no device was found -- callers must check [`Self::is_available`]
     /// first, matching the same "caller's responsibility" contract this
@@ -153,6 +186,30 @@ impl Provider for WgpuProvider {
 mod tests {
     use super::*;
 
+    #[test]
+    fn adapter_classification_does_not_treat_software_or_unknown_as_hardware() {
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::Cpu),
+            AdapterClass::Software
+        );
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::Other),
+            AdapterClass::Unknown
+        );
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::VirtualGpu),
+            AdapterClass::Unknown
+        );
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::DiscreteGpu),
+            AdapterClass::Hardware
+        );
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::IntegratedGpu),
+            AdapterClass::Hardware
+        );
+    }
+
     /// Every real-hardware test below needs an available Provider to mean
     /// anything; on a genuinely GPU-less host (or one without a working
     /// Vulkan/Metal/DX12 backend `wgpu` can find) this gracefully skips
@@ -185,6 +242,35 @@ mod tests {
         require_device_or_skip!(provider);
         let info = provider.adapter_info().expect("adapter info recorded");
         assert!(!info.name.is_empty());
+    }
+
+    #[test]
+    fn matmul_matches_cpu_for_non_workgroup_multiple() {
+        let provider = WgpuProvider::new();
+        require_device_or_skip!(provider);
+        eprintln!(
+            "matmul adapter: {:?}, class: {:?}",
+            provider.adapter_info(),
+            provider.adapter_class()
+        );
+        let (m, k, n) = (7, 5, 11);
+        let a: Vec<f32> = (0..m * k).map(|i| (i as f32 - 10.0) / 8.0).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| (i as f32 - 20.0) / 16.0).collect();
+        let result = provider.matmul(&a, &b, m, k, n);
+        for row in 0..m {
+            for col in 0..n {
+                let expected: f32 = (0..k).map(|x| a[row * k + x] * b[x * n + col]).sum();
+                assert!((result[row * n + col] - expected).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "matmul: invalid A shape")]
+    fn matmul_rejects_invalid_shapes() {
+        let provider = WgpuProvider::new();
+        require_device_or_skip!(provider);
+        provider.matmul(&[1.0], &[1.0, 2.0], 2, 1, 2);
     }
 
     #[test]
