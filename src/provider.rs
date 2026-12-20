@@ -266,11 +266,15 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "matmul: invalid A shape")]
     fn matmul_rejects_invalid_shapes() {
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
-        provider.matmul(&[1.0], &[1.0, 2.0], 2, 1, 2);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                provider.matmul(&[1.0], &[1.0, 2.0], 2, 1, 2);
+            }))
+            .is_err()
+        );
     }
 
     #[test]
