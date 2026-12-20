@@ -10,4 +10,5 @@
 mod kernels;
 mod provider;
 
+pub use kernels::MatmulError;
 pub use provider::{AdapterClass, WgpuProvider, wgpu_provider_metadata};

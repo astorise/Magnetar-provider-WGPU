@@ -125,6 +125,28 @@ pub fn add(device: &wgpu::Device, queue: &wgpu::Queue, a: &[f32], b: &[f32]) -> 
     result
 }
 
+/// Failures from the experimental MatMul helper.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatmulError {
+    Unavailable,
+    InvalidShape,
+    LimitExceeded,
+    ReadbackFailed,
+}
+
+impl std::fmt::Display for MatmulError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unavailable => "no WGPU device available",
+            Self::InvalidShape => "invalid MatMul shape",
+            Self::LimitExceeded => "MatMul exceeds device or index limits",
+            Self::ReadbackFailed => "WGPU MatMul readback failed",
+        })
+    }
+}
+
+impl std::error::Error for MatmulError {}
+
 fn validate_matmul(
     m: usize,
     k: usize,
@@ -132,32 +154,30 @@ fn validate_matmul(
     a_len: usize,
     b_len: usize,
     limits: &wgpu::Limits,
-) -> usize {
-    assert!(m > 0 && k > 0 && n > 0, "matmul: empty dimension");
-    assert_eq!(m.checked_mul(k), Some(a_len), "matmul: invalid A shape");
-    assert_eq!(k.checked_mul(n), Some(b_len), "matmul: invalid B shape");
-    let count = m.checked_mul(n).expect("matmul: output shape overflow");
-    assert!(
-        u32::try_from(count).is_ok()
-            && u32::try_from(k).is_ok()
-            && u32::try_from(n).is_ok()
-            && u32::try_from(a_len).is_ok()
-            && u32::try_from(b_len).is_ok(),
-        "matmul: dimensions exceed shader limits"
-    );
-    assert!(
-        count.div_ceil(64) <= limits.max_compute_workgroups_per_dimension as usize,
-        "matmul: dispatch exceeds device limits"
-    );
-    for len in [a_len, b_len, count] {
-        let bytes = len.checked_mul(4).expect("matmul: buffer size overflow") as u64;
-        assert!(
-            bytes <= limits.max_buffer_size
-                && bytes <= u64::from(limits.max_storage_buffer_binding_size),
-            "matmul: buffer exceeds device limits"
-        );
+) -> Result<usize, MatmulError> {
+    if m == 0 || k == 0 || n == 0 {
+        return Err(MatmulError::InvalidShape);
     }
-    count
+    if m.checked_mul(k) != Some(a_len) || k.checked_mul(n) != Some(b_len) {
+        return Err(MatmulError::InvalidShape);
+    }
+    let count = m.checked_mul(n).ok_or(MatmulError::LimitExceeded)?;
+    if [count, k, n, a_len, b_len]
+        .into_iter()
+        .any(|v| u32::try_from(v).is_err())
+        || count.div_ceil(64) > limits.max_compute_workgroups_per_dimension as usize
+        || limits.max_compute_workgroup_size_x < 64
+        || limits.max_compute_invocations_per_workgroup < 64
+    {
+        return Err(MatmulError::LimitExceeded);
+    }
+    for len in [a_len, b_len, count] {
+        let bytes = len.checked_mul(4).ok_or(MatmulError::LimitExceeded)? as u64;
+        if bytes > limits.max_buffer_size || bytes > limits.max_storage_buffer_binding_size {
+            return Err(MatmulError::LimitExceeded);
+        }
+    }
+    Ok(count)
 }
 
 /// Experimental row-major F32 matrix multiplication with synchronous readback.
@@ -169,8 +189,8 @@ pub fn matmul(
     m: usize,
     k: usize,
     n: usize,
-) -> Vec<f32> {
-    let count = validate_matmul(m, k, n, a.len(), b.len(), &device.limits());
+) -> Result<Vec<f32>, MatmulError> {
+    let count = validate_matmul(m, k, n, a.len(), b.len(), &device.limits())?;
     let shader_source = format!(
         r#"
 @group(0) @binding(0) var<storage, read> a: array<f32>;
@@ -195,7 +215,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let element_count = count;
     let byte_size = count
         .checked_mul(std::mem::size_of::<f32>())
-        .expect("matmul: output byte size overflow") as wgpu::BufferAddress;
+        .ok_or(MatmulError::LimitExceeded)? as wgpu::BufferAddress;
 
     let buffer_a = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("magnetar-wgpu-matmul-a"),
@@ -275,19 +295,19 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     });
     device
         .poll(wgpu::PollType::wait_indefinitely())
-        .expect("device.poll failed");
+        .map_err(|_| MatmulError::ReadbackFailed)?;
     receiver
         .recv()
-        .expect("map_async callback never fired")
-        .expect("failed to map staging buffer for read");
+        .map_err(|_| MatmulError::ReadbackFailed)?
+        .map_err(|_| MatmulError::ReadbackFailed)?;
 
     let mapped = slice
         .get_mapped_range()
-        .expect("staging buffer was just successfully mapped above");
+        .map_err(|_| MatmulError::ReadbackFailed)?;
     let result: Vec<f32> = bytemuck_cast_to_f32_vec(&mapped);
     drop(mapped);
     buffer_staging.unmap();
-    result
+    Ok(result)
 }
 
 /// Minimal, local `&[f32] -> &[u8]` reinterpretation -- avoids pulling in
@@ -317,13 +337,13 @@ fn bytemuck_cast_to_f32_vec(bytes: &[u8]) -> Vec<f32> {
 
 #[cfg(test)]
 mod matmul_validation_tests {
-    use super::validate_matmul;
+    use super::{MatmulError, validate_matmul};
 
     #[test]
     fn accepts_non_multiple_output() {
         assert_eq!(
             validate_matmul(7, 5, 11, 35, 55, &wgpu::Limits::default()),
-            77
+            Ok(77)
         );
     }
 
@@ -336,13 +356,34 @@ mod matmul_validation_tests {
             (1, 2, 2, 2, 3),
             (usize::MAX, 2, 1, 0, 2),
         ] {
-            assert!(std::panic::catch_unwind(|| validate_matmul(m, k, n, a, b, &limits)).is_err());
+            assert_eq!(
+                validate_matmul(m, k, n, a, b, &limits),
+                Err(MatmulError::InvalidShape)
+            );
         }
         let mut small = limits.clone();
         small.max_compute_workgroups_per_dimension = 1;
-        assert!(std::panic::catch_unwind(|| validate_matmul(1, 1, 65, 1, 65, &small)).is_err());
-        small = limits;
+        assert_eq!(
+            validate_matmul(1, 1, 65, 1, 65, &small),
+            Err(MatmulError::LimitExceeded)
+        );
+        small = limits.clone();
         small.max_storage_buffer_binding_size = 16;
-        assert!(std::panic::catch_unwind(|| validate_matmul(1, 1, 5, 1, 5, &small)).is_err());
+        assert_eq!(
+            validate_matmul(1, 1, 5, 1, 5, &small),
+            Err(MatmulError::LimitExceeded)
+        );
+        small = limits.clone();
+        small.max_compute_workgroup_size_x = 63;
+        assert_eq!(
+            validate_matmul(1, 1, 1, 1, 1, &small),
+            Err(MatmulError::LimitExceeded)
+        );
+        small = limits;
+        small.max_compute_invocations_per_workgroup = 63;
+        assert_eq!(
+            validate_matmul(1, 1, 1, 1, 1, &small),
+            Err(MatmulError::LimitExceeded)
+        );
     }
 }

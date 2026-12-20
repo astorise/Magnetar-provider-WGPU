@@ -136,11 +136,18 @@ impl WgpuProvider {
     }
 
     /// Experimental row-major F32 matrix multiplication with host readback.
-    pub fn matmul(&self, a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f32> {
+    pub fn matmul(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Result<Vec<f32>, crate::MatmulError> {
         let (device, queue) = self
             .device
             .as_ref()
-            .expect("WgpuProvider::matmul called with no available device");
+            .ok_or(crate::MatmulError::Unavailable)?;
         crate::kernels::matmul(device, queue, a, b, m, k, n)
     }
 
@@ -256,7 +263,7 @@ mod tests {
         let (m, k, n) = (7, 5, 11);
         let a: Vec<f32> = (0..m * k).map(|i| (i as f32 - 10.0) / 8.0).collect();
         let b: Vec<f32> = (0..k * n).map(|i| (i as f32 - 20.0) / 16.0).collect();
-        let result = provider.matmul(&a, &b, m, k, n);
+        let result = provider.matmul(&a, &b, m, k, n).expect("matmul succeeds");
         for row in 0..m {
             for col in 0..n {
                 let expected: f32 = (0..k).map(|x| a[row * k + x] * b[x * n + col]).sum();
@@ -269,11 +276,9 @@ mod tests {
     fn matmul_rejects_invalid_shapes() {
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                provider.matmul(&[1.0], &[1.0, 2.0], 2, 1, 2);
-            }))
-            .is_err()
+        assert_eq!(
+            provider.matmul(&[1.0], &[1.0, 2.0], 2, 1, 2),
+            Err(crate::MatmulError::InvalidShape)
         );
     }
 
