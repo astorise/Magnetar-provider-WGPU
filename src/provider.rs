@@ -329,11 +329,9 @@ mod tests {
         assert_eq!(result, expected);
     }
 
-    /// Conformance: this Provider's real GPU `add` output must match
-    /// `providers/cpu`'s reference implementation exactly, for the same
-    /// real (non-trivial, non-integer) random-ish input -- the same
-    /// numerical-oracle convention `providers/cuda`'s own conformance
-    /// tests already establish for its own `add` Kernel.
+    /// Conformance: this Provider's real GPU `add` output must match a
+    /// self-contained host `f32` reference implementation for non-trivial
+    /// floating-point inputs.
     #[test]
     fn add_matches_the_reference_cpu_implementation() {
         let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -349,15 +347,8 @@ mod tests {
             .collect();
 
         let gpu_result = provider.add(&a, &b);
+        let expected: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
 
-        let shape = vec![count as u64];
-        let tensor_a = magnetar_provider_api::HostTensor::new(shape.clone(), a.clone())
-            .expect("valid tensor a");
-        let tensor_b =
-            magnetar_provider_api::HostTensor::new(shape, b.clone()).expect("valid tensor b");
-        let cpu_result =
-            magnetar_provider_cpu::add(&tensor_a, &tensor_b).expect("reference CPU add succeeds");
-
-        assert_eq!(gpu_result, cpu_result.data);
+        assert_eq!(gpu_result, expected);
     }
 }

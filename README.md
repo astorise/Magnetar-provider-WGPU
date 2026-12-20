@@ -24,9 +24,8 @@ machine (Windows, a real NVIDIA GPU), `wgpu` selects the real Vulkan
 backend, genuinely discovering and driving that hardware, not a mock.
 `WgpuProvider::add` uploads real data to real device-resident storage
 buffers, dispatches a real compiled WGSL compute shader, and reads the
-real result back -- verified against hand-computed expected values and
-(see its own conformance test) against `providers/cpu`'s reference `add`
-implementation, on this real GPU.
+real result back -- verified against hand-computed expected values and a
+host `f32` reference implementation, on this real GPU.
 
 **What is real and verified here** (on this crate's own Windows/NVIDIA/
 Vulkan development environment):
@@ -119,9 +118,6 @@ repository's branch when Magnetar has one, otherwise Magnetar's `main`; the
 first step of each run prints which one was used. A change that spans both
 repositories is validated by pushing the Magnetar branch first, then a branch
 of the same name here.
-
-`providers/cpu`, which this crate depends on by relative path, is checked out at
-the commit that Magnetar revision pins.
 
 The hosted runner has no GPU; the job installs the software Vulkan driver
 (`mesa-vulkan-drivers`) for the tests that need an adapter.
