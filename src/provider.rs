@@ -193,6 +193,10 @@ impl Provider for WgpuProvider {
 mod tests {
     use super::*;
 
+    // Concurrent software Vulkan contexts can crash the driver on CI.
+    // Declare the guard before the provider so resources are dropped first.
+    static WGPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn adapter_classification_does_not_treat_software_or_unknown_as_hardware() {
         assert_eq!(
@@ -245,6 +249,7 @@ mod tests {
     /// `require_device_or_skip!`'s own doc comment for when it is not).
     #[test]
     fn discovers_a_real_device_on_this_machine() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
         let info = provider.adapter_info().expect("adapter info recorded");
@@ -253,6 +258,7 @@ mod tests {
 
     #[test]
     fn matmul_matches_cpu_for_non_workgroup_multiple() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
         eprintln!(
@@ -274,6 +280,7 @@ mod tests {
 
     #[test]
     fn matmul_rejects_invalid_shapes() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
         assert_eq!(
@@ -284,6 +291,7 @@ mod tests {
 
     #[test]
     fn metadata_is_well_formed() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         let metadata = provider.metadata();
         assert_eq!(metadata.name, WGPU_PROVIDER_NAME);
@@ -295,6 +303,7 @@ mod tests {
     /// work.
     #[test]
     fn add_computes_the_correct_result_on_real_hardware() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
         let a = vec![1.0f32, 2.0, 3.0, 4.5, -1.5];
@@ -309,6 +318,7 @@ mod tests {
     /// is correct, not just convenient for a suspiciously round input size.
     #[test]
     fn add_handles_a_length_not_a_multiple_of_the_workgroup_size() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
         let count = 5000;
@@ -326,6 +336,7 @@ mod tests {
     /// tests already establish for its own `add` Kernel.
     #[test]
     fn add_matches_the_reference_cpu_implementation() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
 
