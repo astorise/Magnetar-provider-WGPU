@@ -1,6 +1,6 @@
 //! `WgpuProvider`: a real, cross-platform GPU compute Provider built on
 //! `wgpu` -- real device discovery and one real, hardware-verified
-//! compute Kernel (`add`, see `kernels.rs`), not yet the full
+//! compute Kernel (`add`, see `kernels.rs`) and an experimental MatMul, not yet the full
 //! `ProviderExecutionApi`/Kernel Registry dispatch surface
 //! `providers/cpu`/`providers/cuda` both implement.
 //!

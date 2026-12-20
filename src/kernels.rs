@@ -1,21 +1,6 @@
-//! Real GPU compute Kernels, dispatched through `wgpu`'s real compute
-//! pipeline -- not a stub. This baseline implements exactly one Operator
-//! (`add`, elementwise) end to end, real WGSL compiled and executed on
-//! whatever real GPU `wgpu` selected (this development machine: an
-//! NVIDIA GPU via the real Vulkan backend), verified against
-//! `providers/cpu`'s reference implementation.
-//!
-//! # Why `add` first, and why only `add` so far
-//!
-//! Matches this repository's own established precedent for a first real
-//! increment on a new compute backend (`providers/cuda`'s own real
-//! half-precision work landed one real, hardware-verified elementwise
-//! Kernel pair before being wired into the generic dispatch contract in a
-//! later, separate chantier) -- `add` is the simplest real Operator to
-//! get right end to end (buffer upload, dispatch, readback), proving the
-//! whole real GPU compute path works before investing in the rest of the
-//! Operator set (`matmul`/`rmsnorm`/`rope`/`attention`/...), which is
-//! real, larger future work, not attempted here.
+//! Standalone WGPU F32 kernels. The baseline add and experimental MatMul
+//! upload host data, execute WGSL, and synchronously read results back.
+//! They do not implement resident model execution or registry dispatch.
 
 const ADD_SHADER_SOURCE: &str = include_str!("add.wgsl");
 
