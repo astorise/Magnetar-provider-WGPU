@@ -139,3 +139,7 @@ cargo clippy --locked --manifest-path providers/wgpu/Cargo.toml --all-targets --
 cargo test --locked --manifest-path providers/wgpu/Cargo.toml
 cargo deny --manifest-path providers/wgpu/Cargo.toml check
 ```
+
+## Experimental F32 matrix multiplication
+
+`WgpuProvider::matmul` performs a synchronous row-major F32 matrix multiplication using a WGPU compute shader and host readback. It checks shapes and device buffer and dispatch limits; invalid inputs return a structured error. This is a standalone experiment, not ProviderExecutionApi or Kernel Registry integration, and does not qualify a model execution profile. `adapter_class` reports the adapter type; a software or unknown adapter is not evidence of hardware execution, and hardware discovery alone is not production qualification.

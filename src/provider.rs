@@ -1,6 +1,6 @@
 //! `WgpuProvider`: a real, cross-platform GPU compute Provider built on
 //! `wgpu` -- real device discovery and one real, hardware-verified
-//! compute Kernel (`add`, see `kernels.rs`), not yet the full
+//! compute Kernel (`add`, see `kernels.rs`) and an experimental MatMul, not yet the full
 //! `ProviderExecutionApi`/Kernel Registry dispatch surface
 //! `providers/cpu`/`providers/cuda` both implement.
 //!
@@ -37,6 +37,22 @@ use magnetar_provider_api::provider_api::{
 
 const WGPU_PROVIDER_NAME: &str = "wgpu";
 const WGPU_PROVIDER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Adapter classification for diagnostics, not production qualification.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdapterClass {
+    Hardware,
+    Software,
+    Unknown,
+}
+
+fn classify_adapter(device_type: wgpu::DeviceType) -> AdapterClass {
+    match device_type {
+        wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::DiscreteGpu => AdapterClass::Hardware,
+        wgpu::DeviceType::Cpu => AdapterClass::Software,
+        _ => AdapterClass::Unknown,
+    }
+}
 
 pub fn wgpu_provider_metadata(adapter_info: Option<&wgpu::AdapterInfo>) -> ProviderMetadata {
     let vendor = adapter_info
@@ -111,6 +127,30 @@ impl WgpuProvider {
         self.adapter_info.as_ref()
     }
 
+    /// Classifies the selected adapter; hardware discovery alone does not
+    /// qualify a model execution profile.
+    pub fn adapter_class(&self) -> Option<AdapterClass> {
+        self.adapter_info
+            .as_ref()
+            .map(|info| classify_adapter(info.device_type))
+    }
+
+    /// Experimental row-major F32 matrix multiplication with host readback.
+    pub fn matmul(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Result<Vec<f32>, crate::MatmulError> {
+        let (device, queue) = self
+            .device
+            .as_ref()
+            .ok_or(crate::MatmulError::Unavailable)?;
+        crate::kernels::matmul(device, queue, a, b, m, k, n)
+    }
+
     /// Executes the real `add` Kernel on the discovered device. Panics if
     /// no device was found -- callers must check [`Self::is_available`]
     /// first, matching the same "caller's responsibility" contract this
@@ -153,6 +193,34 @@ impl Provider for WgpuProvider {
 mod tests {
     use super::*;
 
+    // Concurrent software Vulkan contexts can crash the driver on CI.
+    // Declare the guard before the provider so resources are dropped first.
+    static WGPU_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn adapter_classification_does_not_treat_software_or_unknown_as_hardware() {
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::Cpu),
+            AdapterClass::Software
+        );
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::Other),
+            AdapterClass::Unknown
+        );
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::VirtualGpu),
+            AdapterClass::Unknown
+        );
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::DiscreteGpu),
+            AdapterClass::Hardware
+        );
+        assert_eq!(
+            classify_adapter(wgpu::DeviceType::IntegratedGpu),
+            AdapterClass::Hardware
+        );
+    }
+
     /// Every real-hardware test below needs an available Provider to mean
     /// anything; on a genuinely GPU-less host (or one without a working
     /// Vulkan/Metal/DX12 backend `wgpu` can find) this gracefully skips
@@ -181,6 +249,7 @@ mod tests {
     /// `require_device_or_skip!`'s own doc comment for when it is not).
     #[test]
     fn discovers_a_real_device_on_this_machine() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
         let info = provider.adapter_info().expect("adapter info recorded");
@@ -188,7 +257,41 @@ mod tests {
     }
 
     #[test]
+    fn matmul_matches_cpu_for_non_workgroup_multiple() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let provider = WgpuProvider::new();
+        require_device_or_skip!(provider);
+        eprintln!(
+            "matmul adapter: {:?}, class: {:?}",
+            provider.adapter_info(),
+            provider.adapter_class()
+        );
+        let (m, k, n) = (7, 5, 11);
+        let a: Vec<f32> = (0..m * k).map(|i| (i as f32 - 10.0) / 8.0).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| (i as f32 - 20.0) / 16.0).collect();
+        let result = provider.matmul(&a, &b, m, k, n).expect("matmul succeeds");
+        for row in 0..m {
+            for col in 0..n {
+                let expected: f32 = (0..k).map(|x| a[row * k + x] * b[x * n + col]).sum();
+                assert!((result[row * n + col] - expected).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn matmul_rejects_invalid_shapes() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let provider = WgpuProvider::new();
+        require_device_or_skip!(provider);
+        assert_eq!(
+            provider.matmul(&[1.0], &[1.0, 2.0], 2, 1, 2),
+            Err(crate::MatmulError::InvalidShape)
+        );
+    }
+
+    #[test]
     fn metadata_is_well_formed() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         let metadata = provider.metadata();
         assert_eq!(metadata.name, WGPU_PROVIDER_NAME);
@@ -200,6 +303,7 @@ mod tests {
     /// work.
     #[test]
     fn add_computes_the_correct_result_on_real_hardware() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
         let a = vec![1.0f32, 2.0, 3.0, 4.5, -1.5];
@@ -214,6 +318,7 @@ mod tests {
     /// is correct, not just convenient for a suspiciously round input size.
     #[test]
     fn add_handles_a_length_not_a_multiple_of_the_workgroup_size() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
         let count = 5000;
@@ -231,6 +336,7 @@ mod tests {
     /// tests already establish for its own `add` Kernel.
     #[test]
     fn add_matches_the_reference_cpu_implementation() {
+        let _guard = WGPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let provider = WgpuProvider::new();
         require_device_or_skip!(provider);
 

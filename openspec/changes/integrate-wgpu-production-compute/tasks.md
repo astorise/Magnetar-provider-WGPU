@@ -1,6 +1,6 @@
 ## 1. Scope and compatibility
 
-- [ ] 1.1 Reconcile G01 with the existing contracts linked in proposal.md and record the exact initial supported profile.
+- [x] 1.1 Reconcile G01 with the existing contracts linked in proposal.md and record the exact initial supported profile.
 - [ ] 1.2 Confirm upstream exit-gate dependencies, hardware access, checkpoint authorization, numeric/quality thresholds and memory/SLO budgets.
 - [ ] 1.3 Prefer current WIT; if new portable operators/state/results are needed, design a versioned additive extension, migration and unsupported behavior before implementation.
 
