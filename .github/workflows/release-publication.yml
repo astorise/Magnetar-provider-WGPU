@@ -39,11 +39,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: Magnetar/providers/wgpu
-      - name: Checkout sibling crate at providers/cpu
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: astorise/Magnetar-provider-CPU
-          path: Magnetar/providers/cpu
       - name: Install pinned Rust toolchain
         working-directory: Magnetar/providers/wgpu
         run: rustup show
@@ -88,11 +83,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: Magnetar/providers/wgpu
-      - name: Checkout sibling crate at providers/cpu
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: astorise/Magnetar-provider-CPU
-          path: Magnetar/providers/cpu
       - name: Install pinned Rust toolchain
         working-directory: Magnetar/providers/wgpu
         run: rustup show
